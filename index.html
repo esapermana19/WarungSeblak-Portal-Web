@@ -294,15 +294,31 @@
       cursor: not-allowed;
     }
 
+    html.modal-open,
+    body.modal-open {
+      overflow: hidden;
+    }
+
+    body.modal-open {
+      position: fixed;
+      left: 0;
+      right: 0;
+      width: 100%;
+    }
+
     /* Modal Checkout */
     .modal-backdrop {
       position: fixed;
-      inset: 0;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
       background-color: rgba(0, 0, 0, 0.45);
       display: none;
       justify-content: center;
       align-items: flex-end;
       z-index: 50;
+      overscroll-behavior: contain;
     }
 
     .modal-backdrop.open {
@@ -351,6 +367,8 @@
     .modal-body {
       padding: 16px;
       overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior: contain;
       flex: 1;
     }
 
@@ -1249,18 +1267,36 @@
     // MODAL CHECKOUT
     // =========================================================================
 
+    let savedScrollY = 0;
+
+    function lockBodyScroll() {
+      savedScrollY = window.scrollY || window.pageYOffset || 0;
+      document.documentElement.classList.add("modal-open");
+      document.body.classList.add("modal-open");
+      document.body.style.top = "-" + savedScrollY + "px";
+    }
+
+    function unlockBodyScroll() {
+      document.documentElement.classList.remove("modal-open");
+      document.body.classList.remove("modal-open");
+      document.body.style.top = "";
+      window.scrollTo(0, savedScrollY);
+    }
+
     function openCheckoutModal() {
       if (getCartCount() === 0) return;
       hideFormError();
       updateSeblakOptionsVisibility();
       updateDeliveryUI();
       renderCheckoutSummary();
+      lockBodyScroll();
       document.getElementById("checkout-modal").classList.add("open");
     }
 
     function closeCheckoutModal() {
       if (state.isSubmitting) return;
       document.getElementById("checkout-modal").classList.remove("open");
+      unlockBodyScroll();
     }
 
     function selectOrderType(type) {
@@ -1482,6 +1518,7 @@
         submitBtn.disabled = false;
         submitBtn.textContent = "Kirim Pesanan";
         document.getElementById("checkout-modal").classList.remove("open");
+        unlockBodyScroll();
         renderMenu();
         updateCartButton();
 

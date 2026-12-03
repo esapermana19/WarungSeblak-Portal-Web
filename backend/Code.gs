@@ -928,3 +928,79 @@ function sendFcmOrderNotification(trxData) {
     Logger.log("FCM Notification Error: " + err.message);
   }
 }
+
+// ==========================================
+// ARSIP TRANSAKSI PER TAHUN (MAINTENANCE)
+// ==========================================
+
+/**
+ * Jalankan fungsi ini secara manual atau via Time-driven Trigger setiap awal tahun
+ * untuk memindahkan transaksi tahun sebelumnya ke sheet "Transactions_<TAHUN>".
+ */
+function archivePreviousYearTransactions() {
+  var currentYear = Number(Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy"));
+  return archiveTransactionsByYear(currentYear - 1);
+}
+
+/**
+ * Memindahkan baris transaksi pada tahun tertentu (misal 2026) ke sheet "Transactions_2026"
+ * agar sheet utama "Transactions" tetap ringan dan cepat dibaca.
+ */
+function archiveTransactionsByYear(targetYear) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var txSheet = getRequiredSheet("Transactions");
+    var values = txSheet.getDataRange().getValues();
+    if (values.length <= 1) {
+      return { archived: 0, remaining: 0 };
+    }
+
+    var header = values[0];
+    var createdAtIdx = header.indexOf("created_at");
+    if (createdAtIdx === -1) {
+      throw new Error("Kolom created_at tidak ditemukan di sheet Transactions");
+    }
+
+    var prefix = String(targetYear) + "-";
+    var toArchive = [];
+    var toKeep = [header];
+
+    for (var i = 1; i < values.length; i++) {
+      var row = values[i];
+      var createdAtStr = String(row[createdAtIdx] || "").trim();
+      if (createdAtStr.indexOf(prefix) === 0) {
+        toArchive.push(row);
+      } else {
+        toKeep.push(row);
+      }
+    }
+
+    if (toArchive.length === 0) {
+      return { archived: 0, remaining: toKeep.length - 1 };
+    }
+
+    var archiveSheetName = "Transactions_" + String(targetYear);
+    var archiveSheet = ss.getSheetByName(archiveSheetName);
+    if (!archiveSheet) {
+      archiveSheet = ss.insertSheet(archiveSheetName);
+      archiveSheet.appendRow(header);
+    }
+
+    var startRow = archiveSheet.getLastRow() + 1;
+    archiveSheet
+      .getRange(startRow, 1, toArchive.length, header.length)
+      .setValues(toArchive);
+
+    txSheet.clearContents();
+    txSheet
+      .getRange(1, 1, toKeep.length, header.length)
+      .setValues(toKeep);
+
+    Logger.log("Berhasil arsip " + toArchive.length + " transaksi ke " + archiveSheetName);
+    return { archived: toArchive.length, remaining: toKeep.length - 1 };
+  } finally {
+    lock.releaseLock();
+  }
+}
