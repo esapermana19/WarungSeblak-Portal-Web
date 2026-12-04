@@ -23,7 +23,9 @@ var DEFAULT_SETTINGS = {
   wa_number: "6282214011646",
   admin_pin: "123456",
   delivery_note: "Estimasi ongkos kirim Rp 2.000 - Rp 5.000 menyesuaikan jarak.",
-  drive_folder_id: ""
+  drive_folder_id: "",
+  is_open: "true",
+  open_hours: "10:00 - 21:00"
 };
 
 // ==========================================
@@ -120,7 +122,9 @@ function handleGetPublicConfig() {
     settings: {
       store_name: settings.store_name,
       wa_number: settings.wa_number,
-      delivery_note: settings.delivery_note
+      delivery_note: settings.delivery_note,
+      is_open: settings.is_open,
+      open_hours: settings.open_hours
     }
   });
 }
@@ -292,7 +296,9 @@ function handleGetAdminSettings(pin) {
     store_name: settings.store_name,
     wa_number: settings.wa_number,
     delivery_note: settings.delivery_note,
-    drive_folder_id: settings.drive_folder_id
+    drive_folder_id: settings.drive_folder_id,
+    is_open: settings.is_open,
+    open_hours: settings.open_hours
   });
 }
 
@@ -307,6 +313,11 @@ function handleCreateOrder(payload) {
     if (cachedOrder) {
       return jsonSuccess(JSON.parse(cachedOrder));
     }
+  }
+
+  var settings = getSettingsMap();
+  if (settings.is_open === "false") {
+    return jsonError("Maaf, toko sedang tutup.");
   }
 
   var customerName = String(payload.customer_name || "").trim();
@@ -658,6 +669,13 @@ function handleUpdateSettings(payload) {
   if (payload.new_pin !== undefined && String(payload.new_pin).trim() !== "") {
     updates.admin_pin = String(payload.new_pin).trim();
   }
+  if (payload.is_open !== undefined) {
+    var openVal = String(payload.is_open).trim().toLowerCase();
+    updates.is_open = openVal === "false" ? "false" : "true";
+  }
+  if (payload.open_hours !== undefined) {
+    updates.open_hours = String(payload.open_hours).trim();
+  }
 
   var data = sheet.getDataRange().getValues();
   var existingRowByKey = {};
@@ -725,7 +743,9 @@ function getSettingsMap() {
     wa_number: DEFAULT_SETTINGS.wa_number,
     admin_pin: DEFAULT_SETTINGS.admin_pin,
     delivery_note: DEFAULT_SETTINGS.delivery_note,
-    drive_folder_id: DEFAULT_SETTINGS.drive_folder_id
+    drive_folder_id: DEFAULT_SETTINGS.drive_folder_id,
+    is_open: DEFAULT_SETTINGS.is_open,
+    open_hours: DEFAULT_SETTINGS.open_hours
   };
 
   var ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -741,6 +761,7 @@ function getSettingsMap() {
     var val = data[r][1];
     result[key] = val !== undefined && val !== null ? String(val).trim() : "";
   }
+  result.is_open = String(result.is_open).toLowerCase() === "false" ? "false" : "true";
   return result;
 }
 
@@ -882,7 +903,7 @@ function base64UrlEncodeBytes(bytes) {
 
 function getFcmAccessToken(clientEmail, privateKey) {
   var cache = CacheService.getScriptCache();
-  var cachedToken = cache.get("fcm_access_token");
+  var cachedToken = String(cache.get("fcm_access_token") || "").trim();
   if (cachedToken) {
     return cachedToken;
   }
@@ -898,7 +919,10 @@ function getFcmAccessToken(clientEmail, privateKey) {
   };
 
   var signingInput = base64UrlEncodeStr(JSON.stringify(header)) + "." + base64UrlEncodeStr(JSON.stringify(claimSet));
-  var normalizedKey = String(privateKey).replace(/\\n/g, "\n");
+  var normalizedKey = String(privateKey)
+    .trim()
+    .replace(/^["']|["']$/g, "")
+    .replace(/\\n/g, "\n");
   var signatureBytes = Utilities.computeRsaSha256Signature(signingInput, normalizedKey);
   var jwt = signingInput + "." + base64UrlEncodeBytes(signatureBytes);
 
@@ -912,11 +936,12 @@ function getFcmAccessToken(clientEmail, privateKey) {
   });
 
   var json = JSON.parse(res.getContentText() || "{}");
-  if (!json.access_token) {
+  var accessToken = String(json.access_token || "").trim();
+  if (!accessToken) {
     throw new Error("Gagal mendapatkan FCM access token: " + res.getContentText());
   }
-  cache.put("fcm_access_token", json.access_token, 3000);
-  return json.access_token;
+  cache.put("fcm_access_token", accessToken, 3000);
+  return accessToken;
 }
 
 function sendFcmOrderNotification(trxData) {
@@ -927,17 +952,33 @@ function sendFcmOrderNotification(trxData) {
     var privateKey = String(props.getProperty("FCM_PRIVATE_KEY") || "").trim();
 
     if (!projectId || !clientEmail || !privateKey) {
-      return;
+      var missingMsg = "FCM dilewati: FCM_PROJECT_ID / FCM_CLIENT_EMAIL / FCM_PRIVATE_KEY belum lengkap di Script Properties.";
+      Logger.log(missingMsg);
+      return { ok: false, status: 0, body: "", error: missingMsg };
     }
 
     var accessToken = getFcmAccessToken(clientEmail, privateKey);
     var url = "https://fcm.googleapis.com/v1/projects/" + projectId + "/messages:send";
 
+    var totalNum = Number(trxData.total || 0);
+    var formattedTotal = "Rp " + totalNum.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+    var notifTitle = "Pesanan Baru - " + String(trxData.customer_name || "Pelanggan");
+    var notifBody = String(trxData.order_type || "Pesanan") + " • " + formattedTotal +
+      (trxData.items_summary ? " • " + String(trxData.items_summary) : "");
+
     var fcmPayload = {
       message: {
         topic: "warung_orders",
+        notification: {
+          title: notifTitle,
+          body: notifBody
+        },
         android: {
-          priority: "HIGH"
+          priority: "HIGH",
+          notification: {
+            channel_id: "orders_channel_v2",
+            sound: "default"
+          }
         },
         data: {
           type: "NEW_ORDER",
@@ -960,12 +1001,37 @@ function sendFcmOrderNotification(trxData) {
       muteHttpExceptions: true
     });
 
-    if (response.getResponseCode() >= 400) {
-      Logger.log("FCM HTTP " + response.getResponseCode() + ": " + response.getContentText());
+    var code = response.getResponseCode();
+    var body = response.getContentText();
+    if (code === 401) {
+      CacheService.getScriptCache().remove("fcm_access_token");
     }
+    if (code >= 400) {
+      Logger.log("FCM HTTP " + code + ": " + body);
+      return { ok: false, status: code, body: body, error: "FCM HTTP " + code };
+    }
+    Logger.log("FCM OK HTTP " + code + ": " + body);
+    return { ok: true, status: code, body: body, error: null };
   } catch (err) {
     Logger.log("FCM Notification Error: " + err.message);
+    return { ok: false, status: 0, body: "", error: err.message };
   }
+}
+
+/**
+ * Jalankan manual di Google Apps Script Editor untuk menguji pengiriman FCM
+ * dan melihat status HTTP + response lengkap dari FCM API di Execution Log.
+ */
+function testSendFcm() {
+  var result = sendFcmOrderNotification({
+    trx_id: "TRX-TEST-001",
+    customer_name: "Tes Apps Script",
+    order_type: "Dine-in",
+    total: 15000,
+    items_summary: "1x Telur, 2x Cuanki lidah"
+  });
+  Logger.log("testSendFcm result: " + JSON.stringify(result));
+  return result;
 }
 
 // ==========================================

@@ -686,6 +686,28 @@
       display: block;
     }
 
+    /* Store Closed View */
+    .closed-panel {
+      margin: 40px 16px;
+      padding: 28px 20px;
+      background-color: #ffffff;
+      border: 1px solid #eeeeee;
+      border-radius: 8px;
+      text-align: center;
+    }
+
+    .closed-title {
+      font-size: 16px;
+      font-weight: 700;
+      color: #333333;
+      margin-bottom: 6px;
+    }
+
+    .closed-hours {
+      font-size: 14px;
+      color: #666666;
+    }
+
     .hidden {
       display: none !important;
     }
@@ -706,6 +728,11 @@
     </div>
 
     <div id="status-box" class="status-box hidden"></div>
+
+    <div id="store-closed-panel" class="closed-panel hidden">
+      <div class="closed-title">Toko saat ini sedang tutup.</div>
+      <div class="closed-hours" id="closed-hours-text">Buka kembali pada jam 10:00 - 21:00.</div>
+    </div>
 
     <div id="order-success-panel" class="success-panel hidden">
       <div class="success-title">Pesanan Diterima</div>
@@ -878,7 +905,9 @@
       settings: {
         store_name: "Warung Seblak",
         wa_number: "6282214011646",
-        delivery_note: "Estimasi ongkos kirim Rp 2.000 - Rp 5.000 menyesuaikan jarak."
+        delivery_note: "Estimasi ongkos kirim Rp 2.000 - Rp 5.000 menyesuaikan jarak.",
+        is_open: "true",
+        open_hours: "10:00 - 21:00"
       },
       cart: {}, // { [id]: qty }
       activeCategory: "seblak",
@@ -902,6 +931,7 @@
         pruneCartWithMenu();
         renderMenu();
         updateCartButton();
+        applyStoreOpenState();
       } else if (API_URL) {
         showStatus("Memuat menu...", false);
       } else {
@@ -991,6 +1021,7 @@
         hideStatus();
         renderMenu();
         updateCartButton();
+        applyStoreOpenState();
       } catch (err) {
         if (!hasCache) {
           showStatus("Gagal memuat menu. Periksa koneksi internet Anda.", true);
@@ -1007,6 +1038,36 @@
       const storeName = state.settings.store_name || "Warung Seblak";
       document.getElementById("store-name").textContent = storeName;
       document.title = storeName + " - Pesan Menu";
+    }
+
+    function isStoreOpen() {
+      const val = state.settings.is_open;
+      return !(val === false || String(val).trim().toLowerCase() === "false");
+    }
+
+    function applyStoreOpenState() {
+      const open = isStoreOpen();
+      const closedPanel = document.getElementById("store-closed-panel");
+      const menuSection = document.getElementById("menu-section");
+      const menuGrid = document.getElementById("menu-grid");
+      const bottomBar = document.querySelector(".bottom-bar");
+      const isSuccessOpen = !document.getElementById("order-success-panel").classList.contains("hidden");
+
+      if (!open && !isSuccessOpen) {
+        const hours = state.settings.open_hours || "10:00 - 21:00";
+        document.getElementById("closed-hours-text").textContent = "Buka kembali pada jam " + hours + ".";
+        closedPanel.classList.remove("hidden");
+        menuSection.classList.add("hidden");
+        menuGrid.classList.add("hidden");
+        bottomBar.classList.add("hidden");
+      } else {
+        closedPanel.classList.add("hidden");
+        if (!isSuccessOpen) {
+          menuSection.classList.remove("hidden");
+          menuGrid.classList.remove("hidden");
+          bottomBar.classList.remove("hidden");
+        }
+      }
     }
 
     function showStatus(text, showRetry) {
@@ -1695,8 +1756,7 @@
 
     function orderAgain() {
       document.getElementById("order-success-panel").classList.add("hidden");
-      document.getElementById("menu-section").classList.remove("hidden");
-      document.querySelector(".bottom-bar").classList.remove("hidden");
+      applyStoreOpenState();
       renderLastOrderBanner();
       window.scrollTo({ top: 0, behavior: "auto" });
     }
