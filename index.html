@@ -861,7 +861,7 @@
     const CART_KEY = "warung_cart_cache";
     const LAST_TRX_KEY = "last_trx_id";
     const LAST_ORDER_DETAIL_KEY = "last_order_detail";
-    const REQUEST_TIMEOUT_MS = 8000;
+    const REQUEST_TIMEOUT_MS = 20000;
 
     // Gambar placeholder SVG polos abu-abu jika gambar gagal dimuat
     const FALLBACK_IMG_SRC =
@@ -885,6 +885,7 @@
       orderType: "Dine-in",
       level: "0",
       kuah: "Asin Gurih",
+      clientOrderId: "",
       isSubmitting: false
     };
 
@@ -1053,6 +1054,7 @@
       });
 
       if (changed) {
+        state.clientOrderId = "";
         saveCartToStorage();
       }
     }
@@ -1206,6 +1208,7 @@
       } else {
         state.cart[id] = next;
       }
+      state.clientOrderId = "";
       saveCartToStorage();
       renderMenu();
       updateCartButton();
@@ -1283,8 +1286,18 @@
       window.scrollTo(0, savedScrollY);
     }
 
+    function generateClientOrderId() {
+      if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+        return crypto.randomUUID();
+      }
+      return "ord_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+    }
+
     function openCheckoutModal() {
       if (getCartCount() === 0) return;
+      if (!state.clientOrderId) {
+        state.clientOrderId = generateClientOrderId();
+      }
       hideFormError();
       updateSeblakOptionsVisibility();
       updateDeliveryUI();
@@ -1445,8 +1458,13 @@
       const levelToSend = hasSeblak ? state.level : "-";
       const kuahToSend = hasSeblak ? state.kuah : "-";
 
+      if (!state.clientOrderId) {
+        state.clientOrderId = generateClientOrderId();
+      }
+
       const payload = {
         action: "createOrder",
+        client_order_id: state.clientOrderId,
         customer_name: customerName,
         order_type: state.orderType,
         level: levelToSend,
@@ -1463,6 +1481,12 @@
       submitBtn.disabled = true;
       submitBtn.textContent = "Mengirim pesanan...";
 
+      const slowTimerId = setTimeout(function () {
+        if (state.isSubmitting) {
+          submitBtn.textContent = "Sedang memproses, mohon jangan tutup halaman...";
+        }
+      }, 4000);
+
       const controller = new AbortController();
       const timeoutId = setTimeout(function () {
         controller.abort();
@@ -1476,6 +1500,7 @@
           signal: controller.signal
         });
         clearTimeout(timeoutId);
+        clearTimeout(slowTimerId);
 
         if (!res.ok) {
           throw new Error("HTTP " + res.status);
@@ -1491,45 +1516,75 @@
           return;
         }
 
-        const trxId = json.data.trx_id || "";
-        const serverTotal = typeof json.data.total === "number"
-          ? json.data.total
-          : items.reduce(function (s, it) { return s + it.subtotal; }, 0);
-        const orderStatus = json.data.status || "Menunggu";
-
-        const orderRecord = {
-          trx_id: trxId,
-          status: orderStatus,
-          updated_at: "",
-          order_type: state.orderType,
-          items: items,
-          total: serverTotal
-        };
-
-        try {
-          localStorage.setItem(LAST_TRX_KEY, trxId);
-          localStorage.setItem(LAST_ORDER_DETAIL_KEY, JSON.stringify(orderRecord));
-        } catch (e) {}
-
-        // Kosongkan keranjang dan tutup modal checkout
-        state.cart = {};
-        saveCartToStorage();
-        state.isSubmitting = false;
-        submitBtn.disabled = false;
-        submitBtn.textContent = "Kirim Pesanan";
-        document.getElementById("checkout-modal").classList.remove("open");
-        unlockBodyScroll();
-        renderMenu();
-        updateCartButton();
-
-        showOrderConfirmation(orderRecord);
+        completeOrderSuccess(json.data, items);
       } catch (err) {
         clearTimeout(timeoutId);
+        clearTimeout(slowTimerId);
+
+        // Timeout Recovery: tunggu 1.5 detik lalu cek apakah pesanan sudah tercatat di server
+        submitBtn.textContent = "Memeriksa status pesanan...";
+        try {
+          await new Promise(function (resolve) {
+            setTimeout(resolve, 1500);
+          });
+          const checkUrl =
+            API_URL +
+            "?action=checkClientOrder&client_order_id=" +
+            encodeURIComponent(state.clientOrderId);
+          const checkRes = await fetch(checkUrl, { method: "GET" });
+          if (checkRes.ok) {
+            const checkJson = await checkRes.json();
+            if (checkJson && checkJson.ok && checkJson.data) {
+              completeOrderSuccess(checkJson.data, items);
+              return;
+            }
+          }
+        } catch (recoveryErr) {
+          // Abaikan error recovery, tampilkan pesan gagal di bawah
+        }
+
         state.isSubmitting = false;
         submitBtn.disabled = false;
         submitBtn.textContent = "Kirim Pesanan";
         showFormError("Koneksi terputus atau timeout. Silakan coba kirim ulang.");
       }
+    }
+
+    function completeOrderSuccess(serverData, items) {
+      const submitBtn = document.getElementById("btn-submit-order");
+      const trxId = serverData.trx_id || "";
+      const serverTotal = typeof serverData.total === "number"
+        ? serverData.total
+        : items.reduce(function (s, it) { return s + it.subtotal; }, 0);
+      const orderStatus = serverData.status || "Menunggu";
+
+      const orderRecord = {
+        trx_id: trxId,
+        status: orderStatus,
+        updated_at: "",
+        order_type: state.orderType,
+        items: items,
+        total: serverTotal
+      };
+
+      try {
+        localStorage.setItem(LAST_TRX_KEY, trxId);
+        localStorage.setItem(LAST_ORDER_DETAIL_KEY, JSON.stringify(orderRecord));
+      } catch (e) {}
+
+      // Kosongkan keranjang, reset client_order_id, dan tutup modal checkout
+      state.cart = {};
+      state.clientOrderId = "";
+      saveCartToStorage();
+      state.isSubmitting = false;
+      submitBtn.disabled = false;
+      submitBtn.textContent = "Kirim Pesanan";
+      document.getElementById("checkout-modal").classList.remove("open");
+      unlockBodyScroll();
+      renderMenu();
+      updateCartButton();
+
+      showOrderConfirmation(orderRecord);
     }
 
     function showOrderConfirmation(order) {

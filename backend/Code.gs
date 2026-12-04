@@ -40,6 +40,8 @@ function doGet(e) {
         return handleGetPublicConfig();
       case "getOrderStatus":
         return handleGetOrderStatus(params.trx_id);
+      case "checkClientOrder":
+        return handleCheckClientOrder(params.client_order_id);
       case "verifyPin":
         return handleVerifyPin(params.pin);
       case "getMenu":
@@ -148,6 +150,20 @@ function handleGetOrderStatus(trxId) {
   }
 
   return jsonError("Transaksi tidak ditemukan: " + id);
+}
+
+function handleCheckClientOrder(clientOrderId) {
+  var id = String(clientOrderId || "").trim();
+  if (!id) {
+    return jsonError("client_order_id wajib diisi.");
+  }
+
+  var cached = CacheService.getScriptCache().get("idem_" + id);
+  if (cached) {
+    return jsonSuccess(JSON.parse(cached));
+  }
+
+  return jsonError("Pesanan belum tercatat");
 }
 
 function handleVerifyPin(pin) {
@@ -285,6 +301,14 @@ function handleGetAdminSettings(pin) {
 // ==========================================
 
 function handleCreateOrder(payload) {
+  var clientOrderId = String(payload.client_order_id || "").trim();
+  if (clientOrderId) {
+    var cachedOrder = CacheService.getScriptCache().get("idem_" + clientOrderId);
+    if (cachedOrder) {
+      return jsonSuccess(JSON.parse(cachedOrder));
+    }
+  }
+
   var customerName = String(payload.customer_name || "").trim();
   if (!customerName) {
     return jsonError("Nama pemesan wajib diisi.");
@@ -389,6 +413,18 @@ function handleCreateOrder(payload) {
     now
   ]);
 
+  var orderResult = {
+    trx_id: trxId,
+    total: total,
+    status: status
+  };
+
+  if (clientOrderId) {
+    try {
+      CacheService.getScriptCache().put("idem_" + clientOrderId, JSON.stringify(orderResult), 600);
+    } catch (ignore) {}
+  }
+
   if (source === "Web") {
     sendFcmOrderNotification({
       trx_id: trxId,
@@ -399,11 +435,7 @@ function handleCreateOrder(payload) {
     });
   }
 
-  return jsonSuccess({
-    trx_id: trxId,
-    total: total,
-    status: status
-  });
+  return jsonSuccess(orderResult);
 }
 
 function handleUpdateOrderStatus(payload) {
@@ -849,6 +881,12 @@ function base64UrlEncodeBytes(bytes) {
 }
 
 function getFcmAccessToken(clientEmail, privateKey) {
+  var cache = CacheService.getScriptCache();
+  var cachedToken = cache.get("fcm_access_token");
+  if (cachedToken) {
+    return cachedToken;
+  }
+
   var nowSec = Math.floor(Date.now() / 1000);
   var header = { alg: "RS256", typ: "JWT" };
   var claimSet = {
@@ -877,6 +915,7 @@ function getFcmAccessToken(clientEmail, privateKey) {
   if (!json.access_token) {
     throw new Error("Gagal mendapatkan FCM access token: " + res.getContentText());
   }
+  cache.put("fcm_access_token", json.access_token, 3000);
   return json.access_token;
 }
 
