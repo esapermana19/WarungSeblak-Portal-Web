@@ -4,7 +4,7 @@
  *
  * Sheet yang dibutuhkan di Google Spreadsheet (DB_WarungSeblak):
  * 1. Menu: id | category | name | price | img | status | updated_at
- * 2. Transactions: trx_id | created_at | customer_name | order_type | level | kuah | items_json | items_summary | total | notes | status | source | updated_at
+ * 2. Transactions: trx_id | created_at | customer_name | customer_wa | order_type | level | kuah | items_json | items_summary | total | notes | status | source | updated_at
  * 3. Settings: key | value
  */
 
@@ -77,6 +77,8 @@ function doPost(e) {
     switch (action) {
       case "createOrder":
         return handleCreateOrder(payload);
+      case "addOrderItems":
+        return handleAddOrderItems(payload);
       case "updateOrderStatus":
         return handleUpdateOrderStatus(payload);
       case "saveMenu":
@@ -148,7 +150,9 @@ function handleGetOrderStatus(trxId) {
       return jsonSuccess({
         trx_id: rowId,
         status: String(data[r][h.status] || "").trim(),
-        updated_at: formatCellTimestamp(data[r][h.updated_at])
+        updated_at: formatCellTimestamp(data[r][h.updated_at]),
+        total: h.total !== undefined ? (Number(data[r][h.total]) || 0) : 0,
+        items_summary: h.items_summary !== undefined ? String(data[r][h.items_summary] || "").trim() : ""
       });
     }
   }
@@ -325,6 +329,16 @@ function handleCreateOrder(payload) {
     return jsonError("Nama pemesan wajib diisi.");
   }
 
+  var source = String(payload.source || "Web").trim();
+  if (VALID_SOURCES.indexOf(source) === -1) {
+    return jsonError("Source pesanan tidak valid.");
+  }
+
+  var customerWa = normalizeWhatsapp(payload.customer_wa);
+  if (source === "Web" && !/^[0-9]{10,15}$/.test(customerWa)) {
+    return jsonError("Nomor WhatsApp tidak valid.");
+  }
+
   var orderType = String(payload.order_type || "").trim();
   if (VALID_ORDER_TYPES.indexOf(orderType) === -1) {
     return jsonError("Tipe pesanan tidak valid.");
@@ -338,11 +352,6 @@ function handleCreateOrder(payload) {
   var kuah = String(payload.kuah || "-").trim();
   if (VALID_KUAH.indexOf(kuah) === -1) {
     return jsonError("Pilihan kuah tidak valid.");
-  }
-
-  var source = String(payload.source || "Web").trim();
-  if (VALID_SOURCES.indexOf(source) === -1) {
-    return jsonError("Source pesanan tidak valid.");
   }
 
   var notes = String(payload.notes || "").trim();
@@ -408,21 +417,23 @@ function handleCreateOrder(payload) {
 
   var summaryText = summaryParts.join(", ");
 
-  txSheet.appendRow([
-    trxId,
-    now,
-    customerName,
-    orderType,
-    level,
-    kuah,
-    JSON.stringify(resolvedItems),
-    summaryText,
-    total,
-    notes,
-    status,
-    source,
-    now
-  ]);
+  var rowValuesByCol = {
+    trx_id: trxId,
+    created_at: now,
+    customer_name: customerName,
+    customer_wa: customerWa,
+    order_type: orderType,
+    level: level,
+    kuah: kuah,
+    items_json: JSON.stringify(resolvedItems),
+    items_summary: summaryText,
+    total: total,
+    notes: notes,
+    status: status,
+    source: source,
+    updated_at: now
+  };
+  appendTransactionRowByHeader(txSheet, rowValuesByCol);
 
   var orderResult = {
     trx_id: trxId,
@@ -447,6 +458,149 @@ function handleCreateOrder(payload) {
   }
 
   return jsonSuccess(orderResult);
+}
+
+function handleAddOrderItems(payload) {
+  var trxId = String(payload.trx_id || "").trim();
+  if (!trxId) {
+    return jsonError("trx_id wajib diisi.");
+  }
+
+  var rawItems = payload.items;
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    return jsonError("Pilih minimal 1 menu tambahan.");
+  }
+
+  var txSheet = getRequiredSheet("Transactions");
+  var data = txSheet.getDataRange().getValues();
+  if (data.length <= 1) {
+    return jsonError("Transaksi tidak ditemukan.");
+  }
+
+  var h = getHeaderIndexMap(data[0]);
+  var targetRowIndex = -1;
+  for (var r = 1; r < data.length; r++) {
+    if (String(data[r][h.trx_id] || "").trim() === trxId) {
+      targetRowIndex = r;
+      break;
+    }
+  }
+
+  if (targetRowIndex === -1) {
+    return jsonError("Transaksi tidak ditemukan: " + trxId);
+  }
+
+  var currentStatus = String(data[targetRowIndex][h.status] || "").trim();
+  if (currentStatus !== "Menunggu") {
+    return jsonError("Pesanan sudah diproses oleh dapur, tidak bisa menambah menu. Silakan buat pesanan baru.");
+  }
+
+  var menuList = readMenuList();
+  var menuMap = {};
+  for (var i = 0; i < menuList.length; i++) {
+    menuMap[menuList[i].id] = menuList[i];
+  }
+
+  var existingItems = [];
+  try {
+    existingItems = JSON.parse(String(data[targetRowIndex][h.items_json] || "[]"));
+    if (!Array.isArray(existingItems)) existingItems = [];
+  } catch (e) {
+    existingItems = [];
+  }
+
+  var mergedMap = {};
+  var mergedOrder = [];
+  for (var k = 0; k < existingItems.length; k++) {
+    var ex = existingItems[k];
+    var exId = String(ex.id || "").trim();
+    if (!exId) continue;
+    var exPrice = Number(ex.price) || 0;
+    var exQty = parseInt(ex.qty, 10) || 0;
+    if (exQty <= 0) continue;
+    mergedMap[exId] = {
+      id: exId,
+      name: String(ex.name || ""),
+      qty: exQty,
+      price: exPrice,
+      subtotal: exPrice * exQty
+    };
+    mergedOrder.push(exId);
+  }
+
+  for (var j = 0; j < rawItems.length; j++) {
+    var reqItem = rawItems[j];
+    var itemId = String(reqItem.id || "").trim();
+    var addQty = parseInt(reqItem.qty, 10);
+
+    if (!itemId || isNaN(addQty) || addQty <= 0) {
+      return jsonError("Data menu tambahan tidak valid.");
+    }
+
+    var menuItem = menuMap[itemId];
+    if (!menuItem) {
+      return jsonError("Menu tidak ditemukan: " + itemId);
+    }
+    if (menuItem.status === "habis") {
+      return jsonError("Menu " + menuItem.name + " sedang habis.");
+    }
+
+    var unitPrice = Number(menuItem.price) || 0;
+    if (mergedMap[itemId]) {
+      mergedMap[itemId].qty += addQty;
+      mergedMap[itemId].price = unitPrice;
+      mergedMap[itemId].name = menuItem.name;
+      mergedMap[itemId].subtotal = mergedMap[itemId].qty * unitPrice;
+    } else {
+      mergedMap[itemId] = {
+        id: menuItem.id,
+        name: menuItem.name,
+        qty: addQty,
+        price: unitPrice,
+        subtotal: addQty * unitPrice
+      };
+      mergedOrder.push(itemId);
+    }
+  }
+
+  var finalItems = [];
+  var summaryParts = [];
+  var total = 0;
+  for (var m = 0; m < mergedOrder.length; m++) {
+    var itemObj = mergedMap[mergedOrder[m]];
+    finalItems.push(itemObj);
+    summaryParts.push(itemObj.qty + "x " + itemObj.name);
+    total += itemObj.subtotal;
+  }
+
+  var summaryText = summaryParts.join(", ");
+  var now = nowWib();
+  var rowNum = targetRowIndex + 1;
+
+  txSheet.getRange(rowNum, h.items_json + 1).setValue(JSON.stringify(finalItems));
+  txSheet.getRange(rowNum, h.items_summary + 1).setValue(summaryText);
+  txSheet.getRange(rowNum, h.total + 1).setValue(total);
+  txSheet.getRange(rowNum, h.updated_at + 1).setValue(now);
+  SpreadsheetApp.flush();
+
+  var customerName = String(data[targetRowIndex][h.customer_name] || "").trim();
+  var orderType = String(data[targetRowIndex][h.order_type] || "").trim();
+
+  sendFcmOrderNotification({
+    type: "ORDER_UPDATED",
+    trx_id: trxId,
+    customer_name: customerName,
+    order_type: orderType,
+    total: total,
+    items_summary: summaryText
+  });
+
+  return jsonSuccess({
+    trx_id: trxId,
+    total: total,
+    items_summary: summaryText,
+    status: "Menunggu"
+  });
 }
 
 function handleUpdateOrderStatus(payload) {
@@ -856,6 +1010,7 @@ function readTransactionList(startDate, endDate) {
       trx_id: trxId,
       created_at: createdAt,
       customer_name: String(row[h.customer_name] || "").trim(),
+      customer_wa: h.customer_wa !== undefined ? String(row[h.customer_wa] || "").trim() : "",
       order_type: String(row[h.order_type] || "").trim(),
       level: String(row[h.level] || "-").trim(),
       kuah: String(row[h.kuah] || "-").trim(),
@@ -869,6 +1024,35 @@ function readTransactionList(startDate, endDate) {
     });
   }
   return list;
+}
+
+function normalizeWhatsapp(raw) {
+  var digits = String(raw || "").replace(/[^0-9]/g, "");
+  if (!digits) return "";
+  if (digits.indexOf("0") === 0) {
+    digits = "62" + digits.substring(1);
+  }
+  return digits;
+}
+
+function appendTransactionRowByHeader(txSheet, valuesByCol) {
+  var defaultCols = [
+    "trx_id", "created_at", "customer_name", "customer_wa", "order_type",
+    "level", "kuah", "items_json", "items_summary", "total",
+    "notes", "status", "source", "updated_at"
+  ];
+  var data = txSheet.getDataRange().getValues();
+  var headers = data.length > 0 && data[0].length > 0 ? data[0] : defaultCols;
+  if (data.length === 0) {
+    txSheet.appendRow(headers);
+  }
+
+  var row = [];
+  for (var c = 0; c < headers.length; c++) {
+    var colName = String(headers[c] || "").trim();
+    row.push(valuesByCol[colName] !== undefined ? valuesByCol[colName] : "");
+  }
+  txSheet.appendRow(row);
 }
 
 function formatCellTimestamp(val) {
@@ -960,9 +1144,11 @@ function sendFcmOrderNotification(trxData) {
     var accessToken = getFcmAccessToken(clientEmail, privateKey);
     var url = "https://fcm.googleapis.com/v1/projects/" + projectId + "/messages:send";
 
+    var fcmType = String(trxData.type || "NEW_ORDER").trim();
     var totalNum = Number(trxData.total || 0);
     var formattedTotal = "Rp " + totalNum.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".");
-    var notifTitle = "Pesanan Baru - " + String(trxData.customer_name || "Pelanggan");
+    var notifTitle = (fcmType === "ORDER_UPDATED" ? "Tambahan Menu - " : "Pesanan Baru - ") +
+      String(trxData.customer_name || "Pelanggan");
     var notifBody = String(trxData.order_type || "Pesanan") + " • " + formattedTotal +
       (trxData.items_summary ? " • " + String(trxData.items_summary) : "");
 
@@ -981,7 +1167,7 @@ function sendFcmOrderNotification(trxData) {
           }
         },
         data: {
-          type: "NEW_ORDER",
+          type: fcmType,
           trx_id: String(trxData.trx_id || ""),
           customer_name: String(trxData.customer_name || ""),
           order_type: String(trxData.order_type || ""),

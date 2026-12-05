@@ -64,13 +64,14 @@ Urutan kolom (Baris 1 = Header):
 
 ### 3.2. Sheet: `Transactions`
 Urutan kolom (Baris 1 = Header):
-`trx_id` | `created_at` | `customer_name` | `order_type` | `level` | `kuah` | `items_json` | `items_summary` | `total` | `notes` | `status` | `source` | `updated_at`
+`trx_id` | `created_at` | `customer_name` | `customer_wa` | `order_type` | `level` | `kuah` | `items_json` | `items_summary` | `total` | `notes` | `status` | `source` | `updated_at`
 
 | Field | Tipe | Aturan / Nilai Valid |
 | :--- | :--- | :--- |
 | `trx_id` | String | Format `"TRX-YYYYMMDD-NNN"` (contoh: `"TRX-20261203-001"`) |
 | `created_at` | String | `"YYYY-MM-DD HH:mm:ss"` (WIB) |
 | `customer_name` | String | Nama pemesan |
+| `customer_wa` | String | Nomor WhatsApp pembeli format `628...` (wajib untuk `source: "Web"`, boleh `""` untuk `"Kasir"` / data lama) |
 | `order_type` | String | Wajib salah satu: `"Dine-in"`, `"Takeaway"`, `"Delivery"` |
 | `level` | String | Wajib salah satu: `"0"`, `"1/2"`, `"1"`, `"2"`, `"3"`, `"4"`, `"5"`, atau `"-"` (jika hanya minuman) |
 | `kuah` | String | Wajib salah satu: `"Asin Gurih"`, `"Manis Gurih"`, atau `"-"` (jika hanya minuman) |
@@ -104,7 +105,7 @@ Urutan kolom (Kolom A = `key`, Kolom B = `value`):
    * Mengembalikan `{ menu: [...], settings: { store_name, wa_number, delivery_note } }`.
    * **DILARANG** mengembalikan `admin_pin` atau `drive_folder_id`.
 2. **`action=getOrderStatus&trx_id=TRX-20261203-001`** *(Tanpa PIN — Dipakai Web Pelanggan untuk cek status pesanan)*
-   * Mengembalikan `{ trx_id, status, updated_at }` (hanya info aman, tidak mengekspos data pelanggan lain).
+   * Mengembalikan `{ trx_id, status, updated_at, total, items_summary }` (hanya info aman, tidak mengekspos data pelanggan lain).
 3. **`action=verifyPin&pin=123456`** *(Dipakai Android Admin)*
    * Mengembalikan `{ valid: true/false }`.
 4. **`action=getMenu&pin=123456`** *(Dipakai Android Admin)*
@@ -120,14 +121,18 @@ Urutan kolom (Kolom A = `key`, Kolom B = `value`):
 * Request POST dikirim dengan `Content-Type: text/plain;charset=utf-8` berisi JSON string.
 
 1. **`createOrder`** *(Tanpa PIN — Dipakai Web Pelanggan & Kasir Android)*
-   * Request: `{ action: "createOrder", customer_name, order_type, level, kuah, items: [{ id, qty }], notes, source }`
-   * Jika `source === "Web"`, `Code.gs` wajib memicu fungsi `sendFcmOrderNotification(trxData)`.
+   * Request: `{ action: "createOrder", customer_name, customer_wa, order_type, level, kuah, items: [{ id, qty }], notes, source, client_order_id }`
+   * Jika `source === "Web"`, `customer_wa` wajib (10–15 digit angka, dinormalkan ke `628...`) dan `Code.gs` wajib memicu fungsi `sendFcmOrderNotification(trxData)`.
    * Response: `{ ok: true, data: { trx_id, total, status: "Menunggu" } }`
-2. **`updateOrderStatus`** *(PIN Wajib)* → `{ action: "updateOrderStatus", pin, trx_id, status }`
-3. **`saveMenu`** *(PIN Wajib)* → `{ action: "saveMenu", pin, item: { id, category, name, price, status, img, image_base64 } }`
-4. **`toggleMenuStatus`** *(PIN Wajib)* → `{ action: "toggleMenuStatus", pin, id, status }`
-5. **`deleteMenu`** *(PIN Wajib)* → `{ action: "deleteMenu", pin, id }`
-6. **`updateSettings`** *(PIN Wajib)* → `{ action: "updateSettings", pin, store_name, wa_number, delivery_note, new_pin }`
+2. **`addOrderItems`** *(Tanpa PIN — Dipakai Web Pelanggan untuk menambah menu saat status masih `"Menunggu"`)*
+   * Request: `{ action: "addOrderItems", trx_id, items: [{ id, qty }] }`
+   * Perilaku Server: Wajib menggunakan `LockService.getScriptLock().waitLock(15000)`. Cek status `trx_id` langsung dari sheet `Transactions`; jika `status !== "Menunggu"`, kembalikan `{ ok: false, error: "Pesanan sudah diproses oleh dapur, tidak bisa menambah menu. Silakan buat pesanan baru." }`. Jika masih `"Menunggu"`, validasi stok menu tambahan, gabungkan ke `items_json`, hitung ulang `items_summary` & `total`, simpan ke sheet, dan kirim FCM `type: "ORDER_UPDATED"`.
+   * Response: `{ ok: true, data: { trx_id, total, items_summary, status: "Menunggu" } }`
+3. **`updateOrderStatus`** *(PIN Wajib)* → `{ action: "updateOrderStatus", pin, trx_id, status }`
+4. **`saveMenu`** *(PIN Wajib)* → `{ action: "saveMenu", pin, item: { id, category, name, price, status, img, image_base64 } }`
+5. **`toggleMenuStatus`** *(PIN Wajib)* → `{ action: "toggleMenuStatus", pin, id, status }`
+6. **`deleteMenu`** *(PIN Wajib)* → `{ action: "deleteMenu", pin, id }`
+7. **`updateSettings`** *(PIN Wajib)* → `{ action: "updateSettings", pin, store_name, wa_number, delivery_note, new_pin }`
 
 ---
 
@@ -139,14 +144,22 @@ Urutan kolom (Kolom A = `key`, Kolom B = `value`):
    * `FCM_CLIENT_EMAIL`
    * `FCM_PRIVATE_KEY`
 3. **Target:** Topic `"warung_orders"` (Android Admin melakukan `subscribeToTopic("warung_orders")` setelah login PIN berhasil, dan `unsubscribeFromTopic("warung_orders")` saat logout).
-4. **Format Payload FCM (gunakan `data`-only atau `data` + `android.priority: "HIGH"`):**
-   * Gunakan **data message** agar `FirebaseMessagingService.onMessageReceived()` di Android **selalu terpanggil** baik saat aplikasi terbuka (foreground) maupun tertutup (background):
+4. **Format Payload FCM (Hybrid `notification` + `android.notification` + `data`, `android.priority: "HIGH"`):**
+   * `data.type`: `"NEW_ORDER"` (saat `createOrder` dari `Web`) atau `"ORDER_UPDATED"` (saat `addOrderItems`).
    ```json
    {
      "message": {
        "topic": "warung_orders",
+       "notification": {
+         "title": "Pesanan Baru - Budi",
+         "body": "Delivery • Rp 5.000 • 1x Telur, 2x Basreng"
+       },
        "android": {
-         "priority": "HIGH"
+         "priority": "HIGH",
+         "notification": {
+           "channel_id": "orders_channel_v2",
+           "sound": "default"
+         }
        },
        "data": {
          "type": "NEW_ORDER",

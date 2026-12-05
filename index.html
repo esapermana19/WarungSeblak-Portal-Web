@@ -708,6 +708,40 @@
       color: #666666;
     }
 
+    .add-item-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 0;
+      border-bottom: 1px solid #eeeeee;
+      gap: 10px;
+    }
+
+    .add-item-info {
+      flex: 1;
+    }
+
+    .add-item-name {
+      font-size: 14px;
+      font-weight: 600;
+      color: #333333;
+    }
+
+    .add-item-price {
+      font-size: 12px;
+      font-weight: 700;
+      color: #ab0e0e;
+    }
+
+    .add-item-cat {
+      font-size: 11px;
+      color: #666666;
+      text-transform: uppercase;
+      margin-top: 12px;
+      margin-bottom: 4px;
+      font-weight: 700;
+    }
+
     .hidden {
       display: none !important;
     }
@@ -766,6 +800,9 @@
       <div class="form-error" id="confirm-status-error"></div>
 
       <div class="success-actions">
+        <button type="button" class="btn-outline-accent hidden" id="btn-add-more-items" onclick="openAddItemsModal()">
+          Tambah Menu
+        </button>
         <button type="button" class="btn-submit" id="btn-check-status" onclick="refreshOrderStatus()">
           Cek Status Pesanan
         </button>
@@ -812,6 +849,13 @@
             Nama Pemesan <span class="form-required">*</span>
           </label>
           <input type="text" id="input-name" class="form-input" placeholder="Masukkan nama Anda" autocomplete="name" />
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="input-wa">
+            Nomor WhatsApp <span class="form-required">*</span>
+          </label>
+          <input type="tel" id="input-wa" class="form-input" placeholder="0812xxxxxxxx" autocomplete="tel" />
         </div>
 
         <div class="form-group">
@@ -872,6 +916,23 @@
       <div class="modal-footer">
         <button type="button" class="btn-submit" id="btn-submit-order" onclick="submitOrder()">
           Kirim Pesanan
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Tambah Menu (Saat Status Menunggu) -->
+  <div class="modal-backdrop" id="add-items-modal" role="dialog" aria-modal="true" aria-labelledby="add-modal-title-text">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <div class="modal-title" id="add-modal-title-text">Tambah Menu</div>
+        <button type="button" class="btn-close" onclick="closeAddItemsModal()">Tutup</button>
+      </div>
+      <div class="modal-body" id="add-items-list"></div>
+      <div class="modal-footer">
+        <div class="form-error" id="add-items-error" style="margin-top:0; margin-bottom:10px;"></div>
+        <button type="button" class="btn-submit" id="btn-submit-add-items" onclick="submitAddOrderItems()" disabled>
+          Tambahkan ke Pesanan
         </button>
       </div>
     </div>
@@ -1489,8 +1550,14 @@
       hideFormError();
 
       const customerName = document.getElementById("input-name").value.trim();
+      const rawWa = document.getElementById("input-wa").value.trim();
       const notes = document.getElementById("input-notes").value.trim();
       const items = getCartItemsDetailed();
+
+      let normalizedWa = rawWa.replace(/[^0-9]/g, "");
+      if (normalizedWa.indexOf("0") === 0) {
+        normalizedWa = "62" + normalizedWa.substring(1);
+      }
 
       if (items.length === 0) {
         showFormError("Keranjang masih kosong.");
@@ -1499,6 +1566,11 @@
       if (!customerName) {
         showFormError("Nama pemesan wajib diisi.");
         document.getElementById("input-name").focus();
+        return;
+      }
+      if (!/^[0-9]{10,15}$/.test(normalizedWa)) {
+        showFormError("Nomor WhatsApp tidak valid (10-15 digit).");
+        document.getElementById("input-wa").focus();
         return;
       }
       if (!state.orderType) {
@@ -1527,6 +1599,7 @@
         action: "createOrder",
         client_order_id: state.clientOrderId,
         customer_name: customerName,
+        customer_wa: normalizedWa,
         order_type: state.orderType,
         level: levelToSend,
         kuah: kuahToSend,
@@ -1625,6 +1698,7 @@
         updated_at: "",
         order_type: state.orderType,
         items: items,
+        items_summary: items.map(function (it) { return it.qty + "x " + it.name; }).join(", "),
         total: serverTotal
       };
 
@@ -1677,6 +1751,14 @@
         });
         document.getElementById("confirm-total").textContent = formatRupiah(order.total);
         document.getElementById("confirm-ongkir-row").classList.toggle("hidden", order.order_type !== "Delivery");
+      } else if (order.items_summary) {
+        summaryWrap.classList.remove("hidden");
+        const row = document.createElement("div");
+        row.className = "summary-row";
+        row.textContent = order.items_summary;
+        itemsContainer.appendChild(row);
+        document.getElementById("confirm-total").textContent = formatRupiah(order.total || 0);
+        document.getElementById("confirm-ongkir-row").classList.toggle("hidden", order.order_type !== "Delivery");
       } else {
         summaryWrap.classList.add("hidden");
       }
@@ -1706,6 +1788,11 @@
       } else if (status === "Dibatalkan") {
         badge.classList.add("is-cancel");
       }
+
+      const addBtn = document.getElementById("btn-add-more-items");
+      if (addBtn) {
+        addBtn.classList.toggle("hidden", status !== "Menunggu");
+      }
     }
 
     async function refreshOrderStatus() {
@@ -1714,8 +1801,6 @@
 
       const btn = document.getElementById("btn-check-status");
       const errEl = document.getElementById("confirm-status-error");
-      errEl.textContent = "";
-      errEl.classList.remove("visible");
       btn.disabled = true;
       btn.textContent = "Memeriksa status...";
 
@@ -1731,6 +1816,9 @@
 
         const newStatus = json.data.status || "Menunggu";
         const updatedAt = json.data.updated_at || "";
+        const serverTotal = typeof json.data.total === "number" ? json.data.total : null;
+        const serverSummary = json.data.items_summary || "";
+
         setConfirmationStatusBadge(newStatus);
         document.getElementById("confirm-updated-at").textContent = updatedAt
           ? "Diperbarui: " + updatedAt
@@ -1742,7 +1830,13 @@
             const parsed = JSON.parse(rawDetail);
             parsed.status = newStatus;
             parsed.updated_at = updatedAt;
+            if (serverTotal !== null) parsed.total = serverTotal;
+            if (serverSummary) parsed.items_summary = serverSummary;
             localStorage.setItem(LAST_ORDER_DETAIL_KEY, JSON.stringify(parsed));
+
+            if (serverTotal !== null) {
+              document.getElementById("confirm-total").textContent = formatRupiah(serverTotal);
+            }
           }
         } catch (e) {}
       } catch (err) {
@@ -1751,6 +1845,258 @@
       } finally {
         btn.disabled = false;
         btn.textContent = "Cek Status Pesanan";
+      }
+    }
+
+    // =========================================================================
+    // TAMBAH MENU PADA PESANAN BERSTATUS "MENUNGGU"
+    // =========================================================================
+
+    let addItemsSelection = {}; // { [id]: qty }
+    let isSubmittingAddItems = false;
+
+    function openAddItemsModal() {
+      addItemsSelection = {};
+      const errEl = document.getElementById("add-items-error");
+      errEl.textContent = "";
+      errEl.classList.remove("visible");
+
+      const confirmErr = document.getElementById("confirm-status-error");
+      confirmErr.textContent = "";
+      confirmErr.classList.remove("visible");
+
+      renderAddItemsModalList();
+      updateAddItemsSubmitButton();
+      lockBodyScroll();
+      document.getElementById("add-items-modal").classList.add("open");
+    }
+
+    function closeAddItemsModal() {
+      if (isSubmittingAddItems) return;
+      document.getElementById("add-items-modal").classList.remove("open");
+      unlockBodyScroll();
+    }
+
+    function renderAddItemsModalList() {
+      const container = document.getElementById("add-items-list");
+      container.innerHTML = "";
+
+      const available = state.menu.filter(function (item) {
+        return item.status !== "habis";
+      });
+
+      if (available.length === 0) {
+        const empty = document.createElement("div");
+        empty.style.color = "#666666";
+        empty.style.fontSize = "14px";
+        empty.textContent = "Tidak ada menu tersedia saat ini.";
+        container.appendChild(empty);
+        return;
+      }
+
+      ["seblak", "minuman"].forEach(function (cat) {
+        const catItems = available.filter(function (it) { return it.category === cat; });
+        if (catItems.length === 0) return;
+
+        const heading = document.createElement("div");
+        heading.className = "add-item-cat";
+        heading.textContent = cat === "seblak" ? "Topping Seblak" : "Minuman";
+        container.appendChild(heading);
+
+        catItems.forEach(function (item) {
+          const qty = addItemsSelection[item.id] || 0;
+          const row = document.createElement("div");
+          row.className = "add-item-row";
+
+          const info = document.createElement("div");
+          info.className = "add-item-info";
+
+          const nameEl = document.createElement("div");
+          nameEl.className = "add-item-name";
+          nameEl.textContent = item.name;
+
+          const priceEl = document.createElement("div");
+          priceEl.className = "add-item-price";
+          priceEl.textContent = formatRupiah(item.price);
+
+          info.appendChild(nameEl);
+          info.appendChild(priceEl);
+
+          const stepper = document.createElement("div");
+          stepper.className = "qty-stepper";
+          stepper.style.width = "96px";
+
+          const btnMinus = document.createElement("button");
+          btnMinus.type = "button";
+          btnMinus.className = "qty-btn";
+          btnMinus.textContent = "-";
+          btnMinus.onclick = function () {
+            changeAddItemQty(item.id, -1);
+          };
+
+          const valEl = document.createElement("span");
+          valEl.className = "qty-val";
+          valEl.textContent = String(qty);
+
+          const btnPlus = document.createElement("button");
+          btnPlus.type = "button";
+          btnPlus.className = "qty-btn";
+          btnPlus.textContent = "+";
+          btnPlus.onclick = function () {
+            changeAddItemQty(item.id, 1);
+          };
+
+          stepper.appendChild(btnMinus);
+          stepper.appendChild(valEl);
+          stepper.appendChild(btnPlus);
+
+          row.appendChild(info);
+          row.appendChild(stepper);
+          container.appendChild(row);
+        });
+      });
+    }
+
+    function changeAddItemQty(id, delta) {
+      const next = (addItemsSelection[id] || 0) + delta;
+      if (next <= 0) {
+        delete addItemsSelection[id];
+      } else {
+        addItemsSelection[id] = next;
+      }
+      renderAddItemsModalList();
+      updateAddItemsSubmitButton();
+    }
+
+    function updateAddItemsSubmitButton() {
+      let totalQty = 0;
+      let addTotal = 0;
+      const menuMap = {};
+      state.menu.forEach(function (it) { menuMap[it.id] = it; });
+
+      Object.keys(addItemsSelection).forEach(function (id) {
+        const q = addItemsSelection[id] || 0;
+        if (q > 0 && menuMap[id]) {
+          totalQty += q;
+          addTotal += (Number(menuMap[id].price) || 0) * q;
+        }
+      });
+
+      const btn = document.getElementById("btn-submit-add-items");
+      btn.disabled = totalQty === 0;
+      btn.textContent = totalQty > 0
+        ? "Tambahkan ke Pesanan (" + formatRupiah(addTotal) + ")"
+        : "Tambahkan ke Pesanan";
+    }
+
+    async function submitAddOrderItems() {
+      if (isSubmittingAddItems) return;
+      const trxId = localStorage.getItem(LAST_TRX_KEY) || "";
+      if (!trxId || !API_URL) return;
+
+      const itemsToAdd = Object.keys(addItemsSelection)
+        .filter(function (id) { return addItemsSelection[id] > 0; })
+        .map(function (id) { return { id: id, qty: addItemsSelection[id] }; });
+
+      if (itemsToAdd.length === 0) return;
+
+      const btn = document.getElementById("btn-submit-add-items");
+      const errEl = document.getElementById("add-items-error");
+      errEl.textContent = "";
+      errEl.classList.remove("visible");
+
+      isSubmittingAddItems = true;
+      btn.disabled = true;
+      btn.textContent = "Menambahkan menu...";
+
+      try {
+        const res = await fetch(API_URL, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({
+            action: "addOrderItems",
+            trx_id: trxId,
+            items: itemsToAdd
+          })
+        });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const json = await res.json();
+
+        if (!json || !json.ok || !json.data) {
+          isSubmittingAddItems = false;
+          btn.disabled = false;
+          updateAddItemsSubmitButton();
+          closeAddItemsModal();
+
+          const confirmErr = document.getElementById("confirm-status-error");
+          confirmErr.textContent = (json && json.error) || "Gagal menambah menu.";
+          confirmErr.classList.add("visible");
+
+          // Sinkronkan status terbaru dari server (misal sudah Diproses -> sembunyikan Tambah Menu)
+          refreshOrderStatus();
+          return;
+        }
+
+        const newTotal = Number(json.data.total) || 0;
+        const newSummary = json.data.items_summary || "";
+        const newStatus = json.data.status || "Menunggu";
+
+        // Perbarui detail order lokal & tampilan konfirmasi
+        let updatedOrder = {
+          trx_id: trxId,
+          status: newStatus,
+          updated_at: "",
+          order_type: state.orderType,
+          items: [],
+          items_summary: newSummary,
+          total: newTotal
+        };
+
+        try {
+          const raw = localStorage.getItem(LAST_ORDER_DETAIL_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            const menuMap = {};
+            state.menu.forEach(function (it) { menuMap[it.id] = it; });
+
+            const existing = Array.isArray(parsed.items) ? parsed.items.slice() : [];
+            itemsToAdd.forEach(function (addIt) {
+              const m = menuMap[addIt.id];
+              if (!m) return;
+              const idx = existing.findIndex(function (e) { return e.id === addIt.id; });
+              const price = Number(m.price) || 0;
+              if (idx !== -1) {
+                existing[idx].qty += addIt.qty;
+                existing[idx].subtotal = existing[idx].qty * price;
+              } else {
+                existing.push({
+                  id: m.id,
+                  name: m.name,
+                  qty: addIt.qty,
+                  price: price,
+                  subtotal: addIt.qty * price
+                });
+              }
+            });
+
+            parsed.items = existing;
+            parsed.total = newTotal;
+            parsed.items_summary = newSummary;
+            parsed.status = newStatus;
+            updatedOrder = parsed;
+            localStorage.setItem(LAST_ORDER_DETAIL_KEY, JSON.stringify(parsed));
+          }
+        } catch (e) {}
+
+        isSubmittingAddItems = false;
+        closeAddItemsModal();
+        showOrderConfirmation(updatedOrder);
+      } catch (err) {
+        isSubmittingAddItems = false;
+        btn.disabled = false;
+        updateAddItemsSubmitButton();
+        errEl.textContent = "Gagal menghubungi server. Coba lagi.";
+        errEl.classList.add("visible");
       }
     }
 
@@ -1801,6 +2147,12 @@
     document.getElementById("checkout-modal").addEventListener("click", function (e) {
       if (e.target === this) {
         closeCheckoutModal();
+      }
+    });
+
+    document.getElementById("add-items-modal").addEventListener("click", function (e) {
+      if (e.target === this) {
+        closeAddItemsModal();
       }
     });
 
