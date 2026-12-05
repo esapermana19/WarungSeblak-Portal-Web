@@ -708,38 +708,16 @@
       color: #666666;
     }
 
-    .add-item-row {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 10px 0;
+    .add-cat-bar {
+      padding: 10px 16px;
       border-bottom: 1px solid #eeeeee;
+      background-color: #ffffff;
+    }
+
+    .add-modal-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
       gap: 10px;
-    }
-
-    .add-item-info {
-      flex: 1;
-    }
-
-    .add-item-name {
-      font-size: 14px;
-      font-weight: 600;
-      color: #333333;
-    }
-
-    .add-item-price {
-      font-size: 12px;
-      font-weight: 700;
-      color: #ab0e0e;
-    }
-
-    .add-item-cat {
-      font-size: 11px;
-      color: #666666;
-      text-transform: uppercase;
-      margin-top: 12px;
-      margin-bottom: 4px;
-      font-weight: 700;
     }
 
     .hidden {
@@ -927,6 +905,12 @@
       <div class="modal-header">
         <div class="modal-title" id="add-modal-title-text">Tambah Menu</div>
         <button type="button" class="btn-close" onclick="closeAddItemsModal()">Tutup</button>
+      </div>
+      <div class="add-cat-bar">
+        <div class="cat-switch" style="width:100%;">
+          <button type="button" class="cat-btn active" id="add-tab-seblak" style="flex:1;" onclick="switchAddItemsCategory('seblak')">Seblak</button>
+          <button type="button" class="cat-btn" id="add-tab-minuman" style="flex:1;" onclick="switchAddItemsCategory('minuman')">Minuman</button>
+        </div>
       </div>
       <div class="modal-body" id="add-items-list"></div>
       <div class="modal-footer">
@@ -1853,10 +1837,15 @@
     // =========================================================================
 
     let addItemsSelection = {}; // { [id]: qty }
+    let addItemsCategory = "seblak";
     let isSubmittingAddItems = false;
 
     function openAddItemsModal() {
       addItemsSelection = {};
+      addItemsCategory = "seblak";
+      document.getElementById("add-tab-seblak").classList.add("active");
+      document.getElementById("add-tab-minuman").classList.remove("active");
+
       const errEl = document.getElementById("add-items-error");
       errEl.textContent = "";
       errEl.classList.remove("visible");
@@ -1871,6 +1860,14 @@
       document.getElementById("add-items-modal").classList.add("open");
     }
 
+    function switchAddItemsCategory(category) {
+      addItemsCategory = category;
+      document.getElementById("add-tab-seblak").classList.toggle("active", category === "seblak");
+      document.getElementById("add-tab-minuman").classList.toggle("active", category === "minuman");
+      renderAddItemsModalList();
+      document.getElementById("add-items-list").scrollTop = 0;
+    }
+
     function closeAddItemsModal() {
       if (isSubmittingAddItems) return;
       document.getElementById("add-items-modal").classList.remove("open");
@@ -1881,50 +1878,63 @@
       const container = document.getElementById("add-items-list");
       container.innerHTML = "";
 
-      const available = state.menu.filter(function (item) {
-        return item.status !== "habis";
+      const catItems = state.menu.filter(function (item) {
+        return item.status !== "habis" && item.category === addItemsCategory;
       });
 
-      if (available.length === 0) {
+      if (catItems.length === 0) {
         const empty = document.createElement("div");
         empty.style.color = "#666666";
         empty.style.fontSize = "14px";
-        empty.textContent = "Tidak ada menu tersedia saat ini.";
+        empty.style.textAlign = "center";
+        empty.style.padding = "24px 0";
+        empty.textContent = "Tidak ada menu tersedia pada kategori ini.";
         container.appendChild(empty);
         return;
       }
 
-      ["seblak", "minuman"].forEach(function (cat) {
-        const catItems = available.filter(function (it) { return it.category === cat; });
-        if (catItems.length === 0) return;
+      const grid = document.createElement("div");
+      grid.className = "add-modal-grid";
 
-        const heading = document.createElement("div");
-        heading.className = "add-item-cat";
-        heading.textContent = cat === "seblak" ? "Topping Seblak" : "Minuman";
-        container.appendChild(heading);
+      catItems.forEach(function (item) {
+        const qty = addItemsSelection[item.id] || 0;
 
-        catItems.forEach(function (item) {
-          const qty = addItemsSelection[item.id] || 0;
-          const row = document.createElement("div");
-          row.className = "add-item-row";
+        const card = document.createElement("div");
+        card.className = "menu-card";
 
-          const info = document.createElement("div");
-          info.className = "add-item-info";
+        const imgWrap = document.createElement("div");
+        imgWrap.className = "menu-img-wrap";
 
-          const nameEl = document.createElement("div");
-          nameEl.className = "add-item-name";
-          nameEl.textContent = item.name;
+        const img = document.createElement("img");
+        img.className = "menu-img";
+        img.alt = item.name;
+        img.loading = "lazy";
+        img.src = item.img || FALLBACK_IMG_SRC;
+        img.onerror = function () {
+          this.onerror = null;
+          this.src = FALLBACK_IMG_SRC;
+        };
+        imgWrap.appendChild(img);
 
-          const priceEl = document.createElement("div");
-          priceEl.className = "add-item-price";
-          priceEl.textContent = formatRupiah(item.price);
+        const body = document.createElement("div");
+        body.className = "menu-body";
 
-          info.appendChild(nameEl);
-          info.appendChild(priceEl);
+        const info = document.createElement("div");
+        const nameEl = document.createElement("div");
+        nameEl.className = "menu-name";
+        nameEl.textContent = item.name;
 
+        const priceEl = document.createElement("div");
+        priceEl.className = "menu-price";
+        priceEl.textContent = formatRupiah(item.price);
+
+        info.appendChild(nameEl);
+        info.appendChild(priceEl);
+
+        const actionWrap = document.createElement("div");
+        if (qty > 0) {
           const stepper = document.createElement("div");
           stepper.className = "qty-stepper";
-          stepper.style.width = "96px";
 
           const btnMinus = document.createElement("button");
           btnMinus.type = "button";
@@ -1949,12 +1959,26 @@
           stepper.appendChild(btnMinus);
           stepper.appendChild(valEl);
           stepper.appendChild(btnPlus);
+          actionWrap.appendChild(stepper);
+        } else {
+          const btnAdd = document.createElement("button");
+          btnAdd.type = "button";
+          btnAdd.className = "btn-add";
+          btnAdd.textContent = "Tambah";
+          btnAdd.onclick = function () {
+            changeAddItemQty(item.id, 1);
+          };
+          actionWrap.appendChild(btnAdd);
+        }
 
-          row.appendChild(info);
-          row.appendChild(stepper);
-          container.appendChild(row);
-        });
+        body.appendChild(info);
+        body.appendChild(actionWrap);
+        card.appendChild(imgWrap);
+        card.appendChild(body);
+        grid.appendChild(card);
       });
+
+      container.appendChild(grid);
     }
 
     function changeAddItemQty(id, delta) {

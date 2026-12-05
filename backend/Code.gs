@@ -1295,3 +1295,71 @@ function archiveTransactionsByYear(targetYear) {
     lock.releaseLock();
   }
 }
+
+// ==========================================
+// BUKA / TUTUP TOKO OTOMATIS BERDASARKAN JADWAL
+// ==========================================
+
+/**
+ * Sinkronisasi status is_open berdasarkan jam operasional (open_hours) di sheet Settings.
+ * Dijalankan sekali per transisi per hari (menggunakan AUTO_OPEN_LAST_DATE & AUTO_CLOSE_LAST_DATE)
+ * agar perubahan manual kasir dari aplikasi Android pada hari yang sama tidak tertimpa balik.
+ */
+function syncStoreOpenBySchedule() {
+  var settings = getSettingsMap();
+  var openHours = String(settings.open_hours || "").trim();
+  var match = openHours.match(/^(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})$/);
+  if (!match) {
+    Logger.log("syncStoreOpenBySchedule dilewati: format open_hours tidak valid (" + openHours + ")");
+    return;
+  }
+
+  var openMins = parseInt(match[1], 10) * 60 + parseInt(match[2], 10);
+  var closeMins = parseInt(match[3], 10) * 60 + parseInt(match[4], 10);
+  if (openMins >= closeMins) {
+    Logger.log("syncStoreOpenBySchedule dilewati: jam buka harus lebih awal dari jam tutup (" + openHours + ")");
+    return;
+  }
+
+  var nowWibStr = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd HH:mm");
+  var todayStr = nowWibStr.substring(0, 10);
+  var nowH = parseInt(nowWibStr.substring(11, 13), 10);
+  var nowM = parseInt(nowWibStr.substring(14, 16), 10);
+  var nowMins = nowH * 60 + nowM;
+
+  var props = PropertiesService.getScriptProperties();
+  var lastOpenDate = String(props.getProperty("AUTO_OPEN_LAST_DATE") || "").trim();
+  var lastCloseDate = String(props.getProperty("AUTO_CLOSE_LAST_DATE") || "").trim();
+
+  if (nowMins >= openMins && nowMins < closeMins) {
+    if (lastOpenDate !== todayStr) {
+      setSettingValue("is_open", "true");
+      props.setProperty("AUTO_OPEN_LAST_DATE", todayStr);
+      Logger.log("syncStoreOpenBySchedule: is_open diubah menjadi 'true' pada " + nowWibStr + " WIB (jadwal " + openHours + ")");
+    }
+  } else if (nowMins >= closeMins) {
+    if (lastCloseDate !== todayStr) {
+      setSettingValue("is_open", "false");
+      props.setProperty("AUTO_CLOSE_LAST_DATE", todayStr);
+      Logger.log("syncStoreOpenBySchedule: is_open diubah menjadi 'false' pada " + nowWibStr + " WIB (jadwal " + openHours + ")");
+    }
+  }
+}
+
+function setSettingValue(key, value) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var sheet = getRequiredSheet("Settings");
+    var data = sheet.getDataRange().getValues();
+    for (var r = 0; r < data.length; r++) {
+      if (String(data[r][0] || "").trim() === key) {
+        sheet.getRange(r + 1, 2).setValue(value);
+        return;
+      }
+    }
+    sheet.appendRow([key, value]);
+  } finally {
+    lock.releaseLock();
+  }
+}
